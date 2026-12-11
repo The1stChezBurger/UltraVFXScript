@@ -1,0 +1,1057 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local SoundService = game:GetService("SoundService")
+
+local player = Players.LocalPlayer
+local character = player.Character or player.CharacterAdded:Wait()
+local rootPart = character:WaitForChild("HumanoidRootPart")
+local humanoid = character:WaitForChild("Humanoid")
+local playerGui = player:WaitForChild("PlayerGui")
+local camera = workspace.CurrentCamera
+
+for _, name in ipairs({"OverdriveVFX", "OverdriveHUD", "OverdriveSFX"}) do
+	local old = (name == "OverdriveHUD" and playerGui or workspace):FindFirstChild(name)
+	if old then old:Destroy() end
+end
+for _, obj in ipairs(rootPart:GetChildren()) do
+	if obj.Name:find("Overdrive") then obj:Destroy() end
+end
+
+local fxFolder = Instance.new("Folder")
+fxFolder.Name = "OverdriveVFX"
+fxFolder.Parent = workspace
+
+local sfxFolder = Instance.new("Folder")
+sfxFolder.Name = "OverdriveSFX"
+sfxFolder.Parent = SoundService
+
+-- ==========================================
+-- 1. SOUND ENGINE (PITCH / ECHO / DISTORT)
+-- ==========================================
+local SOUND_IDS = {
+	dash = "rbxassetid://12222030",
+	slam = "rbxassetid://12222084",
+	nova = "rbxassetid://142070127",
+    laser = "rbxassetid://12222084",
+	vortexLoop = "rbxassetid://1837829563",
+	vortexBoom = "rbxassetid://142070127",
+	step = "rbxassetid://12222200",
+	pulse = "rbxassetid://12222140",
+	blink = "rbxassetid://12222005"
+}
+
+local function playSFX(key, pitch, volume, echoDelay, distortLevel, parentPart)
+	local id = SOUND_IDS[key]
+	if not id then return end
+
+	local snd = Instance.new("Sound")
+	snd.SoundId = id
+	snd.PlaybackSpeed = pitch or 1
+	snd.Volume = volume or 0.75
+	snd.RollOffMaxDistance = 140
+
+	local pitchShift = Instance.new("PitchShiftSoundEffect")
+	pitchShift.Octave = math.clamp(pitch or 1, 0.5, 2)
+	pitchShift.Parent = snd
+
+	if echoDelay and echoDelay > 0 then
+		local echo = Instance.new("EchoSoundEffect")
+		echo.Delay = echoDelay
+		echo.Feedback = 0.5
+		echo.WetLevel = -5
+		echo.Parent = snd
+	end
+
+	if distortLevel and distortLevel > 0 then
+		local dist = Instance.new("DistortionSoundEffect")
+		dist.Level = math.clamp(distortLevel, 0, 1)
+		dist.Parent = snd
+	end
+
+	snd.Parent = (parentPart and parentPart:IsA("BasePart")) and parentPart or sfxFolder
+	pcall(function() snd:Play() end)
+
+	task.delay(4.5, function()
+		if snd and snd.Parent then snd:Destroy() end
+	end)
+	return snd
+end
+
+-- ==========================================
+-- 2. FULL-CAPACITY KEYBIND HUD (12 ABILITIES)
+-- ==========================================
+local gui = Instance.new("ScreenGui")
+gui.Name = "OverdriveHUD"
+gui.ResetOnSpawn = false
+gui.Parent = playerGui
+
+local panel = Instance.new("Frame")
+panel.Size = UDim2.new(0, 324, 0, 292)
+panel.Position = UDim2.new(0, 16, 1, -310)
+panel.BackgroundColor3 = Color3.fromRGB(7, 7, 13)
+panel.BackgroundTransparency = 0.12
+panel.BorderSizePixel = 0
+panel.Parent = gui
+
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 12)
+corner.Parent = panel
+
+local stroke = Instance.new("UIStroke")
+stroke.Color = Color3.fromRGB(0, 255, 220)
+stroke.Thickness = 2.5
+stroke.Parent = panel
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -16, 0, 26)
+title.Position = UDim2.new(0, 10, 0, 6)
+title.BackgroundTransparency = 1
+title.Font = Enum.Font.Code
+title.TextSize = 14
+title.TextColor3 = Color3.fromRGB(0, 255, 220)
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Text = "✦ OVERDRIVE V6: INFINITE APEX [12/12] ✦"
+title.Parent = panel
+
+local label = Instance.new("TextLabel")
+label.Size = UDim2.new(1, -16, 0, 252)
+label.Position = UDim2.new(0, 10, 0, 32)
+label.BackgroundTransparency = 1
+label.Font = Enum.Font.Code
+label.TextSize = 12
+label.TextColor3 = Color3.fromRGB(242, 244, 255)
+label.TextXAlignment = Enum.TextXAlignment.Left
+label.TextYAlignment = Enum.TextYAlignment.Top
+label.Text = table.concat({
+	"[F] Hold : Rainbow Sky-Walk Bridge",
+	"[Q]      : Sonic Prism Dash",
+	"[E]      : Meteor Orbit Slam",
+	"[R]      : Supernova Explosion",
+	"[T]      : Orbital Laser Beam",
+	"[G]      : 100x Void Gravity Vortex",
+	"[C]      : Astral Prism Blink",
+	"[V]      : Hypernova Pulse Wave",
+	"[X]      : Celestial Starfall Barrage",
+	"[Z]      : Chrono Time-Dilation Halo",
+	"[B]      : Quantum Prism Cage",
+	"[H]      : Godspeed Overdrive Surge"
+}, "\n")
+label.Parent = panel
+
+-- ==========================================
+-- 3. AVATAR AURA, TRAIL & DYNAMIC LIGHT
+-- ==========================================
+local highlight = Instance.new("Highlight")
+highlight.Name = "OverdriveHighlight"
+highlight.FillTransparency = 0.6
+highlight.OutlineTransparency = 0
+highlight.Adornee = character
+highlight.Parent = fxFolder
+
+local auraLight = Instance.new("PointLight")
+auraLight.Name = "OverdriveAuraLight"
+auraLight.Range = 26
+auraLight.Brightness = 4.2
+auraLight.Parent = rootPart
+
+local coreAtt = Instance.new("Attachment")
+coreAtt.Name = "OverdriveCore"
+coreAtt.Parent = rootPart
+
+local topAtt = Instance.new("Attachment")
+topAtt.Name = "OverdriveTop"
+topAtt.Position = Vector3.new(0, 2.7, 0)
+topAtt.Parent = rootPart
+
+local botAtt = Instance.new("Attachment")
+botAtt.Name = "OverdriveBot"
+botAtt.Position = Vector3.new(0, -2.7, 0)
+botAtt.Parent = rootPart
+
+local bodyTrail = Instance.new("Trail")
+bodyTrail.Name = "OverdriveTrail"
+bodyTrail.Attachment0 = topAtt
+bodyTrail.Attachment1 = botAtt
+bodyTrail.Lifetime = 0.85
+bodyTrail.MinLength = 0.03
+bodyTrail.LightEmission = 1
+bodyTrail.Transparency = NumberSequence.new({
+	NumberSequenceKeypoint.new(0, 0.05),
+	NumberSequenceKeypoint.new(1, 1)
+})
+bodyTrail.Parent = rootPart
+
+-- ==========================================
+-- 4. MULTI-LAYER 3D ORBITALS & RINGS
+-- ==========================================
+local innerOrbs, midOrbs, outerCrown, helixNodes, outerPrismRing = {}, {}, {}, {}, {}
+
+local function createOrb(size, withBeam, withBox, targetTable)
+	local orb = Instance.new("Part")
+	orb.Size = size
+	orb.Material = Enum.Material.Neon
+	orb.Anchored = true
+	orb.CanCollide = false
+	orb.CastShadow = false
+	orb.Parent = fxFolder
+
+	if withBox then
+		local box = Instance.new("SelectionBox")
+		box.Adornee = orb
+		box.LineThickness = 0.025
+		box.Color3 = Color3.new(1, 1, 1)
+		box.Parent = orb
+	end
+
+	local sparks = Instance.new("ParticleEmitter")
+	sparks.Rate = 28
+	sparks.Lifetime = NumberRange.new(0.25, 0.65)
+	sparks.Speed = NumberRange.new(2, 5.5)
+	sparks.SpreadAngle = Vector2.new(180, 180)
+	sparks.Size = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.32),
+		NumberSequenceKeypoint.new(1, 0)
+	})
+	sparks.LightEmission = 1
+	sparks.Parent = orb
+
+	local beam
+	if withBeam then
+		local att = Instance.new("Attachment")
+		att.Parent = orb
+		beam = Instance.new("Beam")
+		beam.Attachment0 = coreAtt
+		beam.Attachment1 = att
+		beam.Width0 = 0.08
+		beam.Width1 = 0.28
+		beam.LightEmission = 1
+		beam.Transparency = NumberSequence.new(0.28)
+		beam.Parent = orb
+	end
+
+	table.insert(targetTable, {part = orb, sparks = sparks, beam = beam})
+end
+
+for _ = 1, 8 do
+	createOrb(Vector3.new(0.72, 0.72, 0.72), true, true, innerOrbs)
+end
+for _ = 1, 14 do
+	createOrb(Vector3.new(0.5, 0.5, 0.5), false, false, midOrbs)
+end
+for _ = 1, 12 do
+	createOrb(Vector3.new(0.34, 1.6, 0.34), false, true, outerCrown)
+end
+for _ = 1, 18 do
+	createOrb(Vector3.new(0.4, 0.4, 0.4), false, false, helixNodes)
+end
+for _ = 1, 12 do
+	createOrb(Vector3.new(0.55, 0.55, 1.3), false, true, outerPrismRing)
+end
+
+local groundRing = Instance.new("Part")
+groundRing.Shape = Enum.PartType.Cylinder
+groundRing.Size = Vector3.new(0.12, 14, 14)
+groundRing.Material = Enum.Material.Neon
+groundRing.Transparency = 0.55
+groundRing.Anchored = true
+groundRing.CanCollide = false
+groundRing.CastShadow = false
+groundRing.Parent = fxFolder
+
+local outerGroundRing = Instance.new("Part")
+outerGroundRing.Shape = Enum.PartType.Cylinder
+outerGroundRing.Size = Vector3.new(0.1, 21, 21)
+outerGroundRing.Material = Enum.Material.Neon
+outerGroundRing.Transparency = 0.72
+outerGroundRing.Anchored = true
+outerGroundRing.CanCollide = false
+outerGroundRing.CastShadow = false
+outerGroundRing.Parent = fxFolder
+
+-- ==========================================
+-- 5. VFX & CAMERA ENGINE
+-- ==========================================
+local shakeIntensity = 0
+local speedMultiplier = 1
+
+local function addShake(amount)
+	shakeIntensity = math.max(shakeIntensity, amount)
+end
+
+local function pulseFOV(targetFOV, duration)
+	if not camera then return end
+	local defaultFOV = 70
+	local t1 = TweenService:Create(camera, TweenInfo.new(duration * 0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {FieldOfView = targetFOV})
+	t1:Play()
+	t1.Completed:Connect(function()
+		TweenService:Create(camera, TweenInfo.new(duration * 0.7, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {FieldOfView = defaultFOV}):Play()
+	end)
+end
+
+local function spawnShockwave(pos, maxRadius, hue, duration, thickness)
+	local wave = Instance.new("Part")
+	wave.Shape = Enum.PartType.Cylinder
+	wave.Size = Vector3.new(thickness or 0.45, 2, 2)
+	wave.CFrame = CFrame.new(pos) * CFrame.Angles(0, 0, math.rad(90))
+	wave.Anchored = true
+	wave.CanCollide = false
+	wave.Material = Enum.Material.Neon
+	wave.Color = Color3.fromHSV(hue, 0.95, 1)
+	wave.Transparency = 0.08
+	wave.Parent = fxFolder
+
+	local tween = TweenService:Create(
+		wave,
+		TweenInfo.new(duration or 0.6, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+		{Size = Vector3.new(0.05, maxRadius, maxRadius), Transparency = 1}
+	)
+	tween:Play()
+	tween.Completed:Connect(function() wave:Destroy() end)
+end
+
+local function spawnSphereBurst(pos, maxScale, hue, duration)
+	local sphere = Instance.new("Part")
+	sphere.Shape = Enum.PartType.Ball
+	sphere.Size = Vector3.new(2, 2, 2)
+	sphere.Position = pos
+	sphere.Anchored = true
+	sphere.CanCollide = false
+	sphere.Material = Enum.Material.Neon
+	sphere.Color = Color3.fromHSV(hue, 0.9, 1)
+	sphere.Transparency = 0.14
+	sphere.Parent = fxFolder
+
+	local tween = TweenService:Create(
+		sphere,
+		TweenInfo.new(duration or 0.55, Enum.EasingStyle.Exponential, Enum.EasingDirection.Out),
+		{Size = Vector3.new(maxScale, maxScale, maxScale), Transparency = 1}
+	)
+	tween:Play()
+	tween.Completed:Connect(function() sphere:Destroy() end)
+end
+
+local function spawnLightningBolt(p1, p2, hue, width)
+	local segments = 8
+	local lastPoint = p1
+	local baseW = width or 0.32
+	for i = 1, segments do
+		local alpha = i / segments
+		local nextPoint = p1:Lerp(p2, alpha)
+		if i < segments then
+			nextPoint += Vector3.new(math.random(-26, 26) / 10, math.random(-26, 26) / 10, math.random(-26, 26) / 10)
+		end
+		local dist = (nextPoint - lastPoint).Magnitude
+		local bolt = Instance.new("Part")
+		bolt.Size = Vector3.new(baseW, baseW, dist)
+		bolt.CFrame = CFrame.lookAt(lastPoint, nextPoint) * CFrame.new(0, 0, -dist / 2)
+		bolt.Anchored = true
+		bolt.CanCollide = false
+		bolt.Material = Enum.Material.Neon
+		bolt.Color = Color3.fromHSV((hue + i * 0.05) % 1, 0.95, 1)
+		bolt.Parent = fxFolder
+
+		local t = TweenService:Create(bolt, TweenInfo.new(0.24), {Transparency = 1, Size = Vector3.new(0.04, 0.04, dist)})
+		t:Play()
+		t.Completed:Connect(function() bolt:Destroy() end)
+		lastPoint = nextPoint
+	end
+end
+
+local function spawnAfterimage(hue)
+	for _, part in ipairs(character:GetDescendants()) do
+		if part:IsA("BasePart") and part.Transparency < 1 and part.Name ~= "HumanoidRootPart" then
+			local ghost = Instance.new("Part")
+			ghost.Size = part.Size * 1.08
+			ghost.CFrame = part.CFrame
+			ghost.Anchored = true
+			ghost.CanCollide = false
+			ghost.Material = Enum.Material.Neon
+			ghost.Color = Color3.fromHSV(hue, 0.95, 1)
+			ghost.Transparency = 0.28
+			ghost.Parent = fxFolder
+
+			local t = TweenService:Create(ghost, TweenInfo.new(0.45), {Transparency = 1})
+			t:Play()
+			t.Completed:Connect(function() ghost:Destroy() end)
+		end
+	end
+end
+
+local function spawnSkyTile(position, hue)
+	local tile = Instance.new("Part")
+	tile.Size = Vector3.new(7.5, 0.45, 7.5)
+	tile.CFrame = CFrame.new(position) * CFrame.Angles(0, math.rad(math.random(0, 90)), 0)
+	tile.Anchored = true
+	tile.CanCollide = true
+	tile.Material = Enum.Material.Neon
+	tile.Color = Color3.fromHSV(hue, 0.95, 1)
+	tile.Transparency = 0.15
+	tile.Parent = fxFolder
+
+	local box = Instance.new("SelectionBox")
+	box.Adornee = tile
+	box.LineThickness = 0.03
+	box.Color3 = Color3.new(1, 1, 1)
+	box.Parent = tile
+
+	local t = TweenService:Create(tile, TweenInfo.new(1.8), {Transparency = 1, Size = Vector3.new(1, 0.1, 1)})
+	t:Play()
+	t.Completed:Connect(function() tile:Destroy() end)
+end
+
+-- ==========================================
+-- 6. ALL 12 ABILITIES (F, Q, E, R, T, G, C, V, X, Z, B, H)
+-- ==========================================
+local isSkyWalking = false
+local cd = {
+	Q = false, E = false, R = false, T = false,
+	G = false, C = false, V = false, X = false,
+	Z = false, B = false, H = false
+}
+
+task.spawn(function()
+	while true do
+		if isSkyWalking and rootPart and rootPart.Parent and humanoid and humanoid.Health > 0 then
+			local hue = (os.clock() * 0.35) % 1
+			spawnSkyTile(rootPart.Position - Vector3.new(0, 3.25, 0), hue)
+			playSFX("step", 1.15 + math.random() * 0.25, 0.25)
+		end
+		task.wait(0.065)
+	end
+end)
+
+UserInputService.InputBegan:Connect(function(input, gp)
+	if gp then return end
+	if not rootPart or not rootPart.Parent then return end
+	local hue = (os.clock() * 0.3) % 1
+
+	-- [F] RAINBOW SKY-WALK BRIDGE
+	if input.KeyCode == Enum.KeyCode.F then
+		isSkyWalking = true
+
+	-- [Q] SONIC PRISM DASH
+	elseif input.KeyCode == Enum.KeyCode.Q and not cd.Q then
+		cd.Q = true
+		pulseFOV(96, 0.55)
+		addShake(0.65)
+		playSFX("dash", 1.25, 0.85, 0.15)
+
+		local look = rootPart.CFrame.LookVector
+		local flatDir = Vector3.new(look.X, 0, look.Z)
+		flatDir = flatDir.Magnitude > 0.05 and flatDir.Unit or Vector3.new(0, 0, -1)
+
+		spawnShockwave(rootPart.Position - Vector3.new(0, 2, 0), 28, hue, 0.45)
+		spawnSphereBurst(rootPart.Position, 14, (hue + 0.2) % 1, 0.35)
+
+		task.spawn(function()
+			for i = 1, 9 do
+				if not rootPart or not rootPart.Parent then break end
+				rootPart.AssemblyLinearVelocity = (flatDir * (170 - i * 8)) + Vector3.new(0, 12, 0)
+				spawnAfterimage((hue + i * 0.06) % 1)
+				if i % 3 == 0 then
+					spawnShockwave(rootPart.Position, 18, (hue + i * 0.1) % 1, 0.35)
+				end
+				task.wait(0.03)
+			end
+		end)
+
+		task.wait(0.45)
+		cd.Q = false
+
+	-- [E] METEOR ORBIT SLAM
+	elseif input.KeyCode == Enum.KeyCode.E and not cd.E then
+		cd.E = true
+		pulseFOV(88, 0.75)
+		playSFX("dash", 0.85, 0.7)
+
+		humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
+		rootPart.AssemblyLinearVelocity = Vector3.new(rootPart.AssemblyLinearVelocity.X, 135, rootPart.AssemblyLinearVelocity.Z)
+		spawnShockwave(rootPart.Position - Vector3.new(0, 2.5, 0), 28, hue, 0.4)
+		spawnSphereBurst(rootPart.Position, 15, hue, 0.4)
+
+		task.wait(0.36)
+		if rootPart and rootPart.Parent then
+			rootPart.AssemblyLinearVelocity = Vector3.new(0, -205, 0)
+		end
+		task.wait(0.22)
+
+		if rootPart and rootPart.Parent then
+			addShake(1.5)
+			playSFX("slam", 0.9, 1, 0.2, 0.35)
+			local floorPos = rootPart.Position - Vector3.new(0, 2.8, 0)
+			spawnSphereBurst(floorPos, 30, (hue + 0.25) % 1, 0.5)
+			spawnShockwave(floorPos, 56, (hue + 0.4) % 1, 0.7)
+			spawnShockwave(floorPos + Vector3.new(0, 0.6, 0), 36, (hue + 0.7) % 1, 0.55)
+
+			for i = 1, 18 do
+				local ang = (i / 18) * math.pi * 2
+				local shard = Instance.new("Part")
+				shard.Size = Vector3.new(1.5, 2.5, 1.5)
+				shard.Material = Enum.Material.Neon
+				shard.Color = Color3.fromHSV((hue + i * 0.05) % 1, 0.95, 1)
+				shard.CFrame = CFrame.new(floorPos + Vector3.new(math.cos(ang) * 5, 1, math.sin(ang) * 5))
+				shard.Anchored = false
+				shard.CanCollide = false
+				shard.AssemblyLinearVelocity = Vector3.new(math.cos(ang) * 40, 50, math.sin(ang) * 40)
+				shard.AssemblyAngularVelocity = Vector3.new(15, 15, 15)
+				shard.Parent = fxFolder
+				task.delay(0.9, function() if shard.Parent then shard:Destroy() end end)
+
+				if i % 3 == 0 then
+					spawnLightningBolt(floorPos, floorPos + Vector3.new(math.cos(ang) * 26, 16, math.sin(ang) * 26), (hue + i * 0.1) % 1, 0.32)
+				end
+			end
+		end
+
+		task.wait(0.6)
+		cd.E = false
+
+	-- [R] SUPERNOVA EXPLOSION
+	elseif input.KeyCode == Enum.KeyCode.R and not cd.R then
+		cd.R = true
+		addShake(2.0)
+		pulseFOV(102, 1.0)
+		playSFX("nova", 0.75, 1, 0.28, 0.45)
+		local origin = rootPart.Position
+
+		spawnSphereBurst(origin, 52, hue, 0.75)
+		spawnSphereBurst(origin, 32, (hue + 0.35) % 1, 0.55)
+		spawnShockwave(origin - Vector3.new(0, 2, 0), 75, (hue + 0.5) % 1, 0.85, 0.7)
+		spawnShockwave(origin, 54, (hue + 0.8) % 1, 0.7, 0.5)
+
+		for i = 1, 14 do
+			local ang = (i / 14) * math.pi * 2
+			local spot = origin + Vector3.new(math.cos(ang) * 20, 0, math.sin(ang) * 20)
+			spawnLightningBolt(origin, spot + Vector3.new(0, 20, 0), (hue + i * 0.08) % 1, 0.35)
+
+			local pillar = Instance.new("Part")
+			pillar.Shape = Enum.PartType.Cylinder
+			pillar.Size = Vector3.new(65, 2.5, 2.5)
+			pillar.CFrame = CFrame.new(spot + Vector3.new(0, 28, 0)) * CFrame.Angles(0, 0, math.rad(90))
+			pillar.Anchored = true
+			pillar.CanCollide = false
+			pillar.Material = Enum.Material.Neon
+			pillar.Color = Color3.fromHSV((hue + i * 0.08) % 1, 0.95, 1)
+			pillar.Transparency = 0.2
+			pillar.Parent = fxFolder
+
+			local pt = TweenService:Create(pillar, TweenInfo.new(0.7), {Size = Vector3.new(65, 0.05, 0.05), Transparency = 1})
+			pt:Play()
+			pt.Completed:Connect(function() pillar:Destroy() end)
+		end
+
+		task.wait(0.8)
+		cd.R = false
+
+	-- [T] ORBITAL LASER BEAM
+	elseif input.KeyCode == Enum.KeyCode.T and not cd.T then
+		cd.T = true
+		addShake(1.3)
+		pulseFOV(86, 0.65)
+		playSFX("laser", 1.1, 0.95, 0.18, 0.25)
+
+		local startPos = rootPart.Position + rootPart.CFrame.LookVector * 3
+		local dir = rootPart.CFrame.LookVector
+		local beamLength = 140
+		local endPos = startPos + dir * beamLength
+
+		spawnSphereBurst(startPos, 12, hue, 0.45)
+		spawnSphereBurst(endPos, 28, (hue + 0.4) % 1, 0.55)
+		spawnShockwave(startPos, 22, hue, 0.4)
+
+		for layer = 1, 3 do
+			local beamPart = Instance.new("Part")
+			beamPart.Shape = Enum.PartType.Cylinder
+			local rad = layer == 1 and 2.2 or (layer == 2 and 5.5 or 9.5)
+			beamPart.Size = Vector3.new(beamLength, rad, rad)
+			beamPart.CFrame = CFrame.lookAt(startPos, endPos) * CFrame.new(0, 0, -beamLength / 2) * CFrame.Angles(0, math.rad(90), 0)
+			beamPart.Anchored = true
+			beamPart.CanCollide = false
+			beamPart.Material = Enum.Material.Neon
+			beamPart.Color = layer == 1 and Color3.new(1, 1, 1) or Color3.fromHSV((hue + layer * 0.15) % 1, 0.95, 1)
+			beamPart.Transparency = layer == 1 and 0 or (layer == 2 and 0.35 or 0.65)
+			beamPart.Parent = fxFolder
+
+			local bt = TweenService:Create(
+				beamPart,
+				TweenInfo.new(0.55, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+				{Size = Vector3.new(beamLength, 0.05, 0.05), Transparency = 1}
+			)
+			bt:Play()
+			bt.Completed:Connect(function() beamPart:Destroy() end)
+		end
+
+		for i = 1, 8 do
+			local segStart = startPos + dir * ((i - 1) * (beamLength / 8))
+			local segEnd = startPos + dir * (i * (beamLength / 8))
+			spawnLightningBolt(segStart, segEnd, (hue + i * 0.12) % 1, 0.35)
+		end
+
+		task.wait(0.55)
+		cd.T = false
+
+	-- [G] 100X VOID GRAVITY VORTEX
+	elseif input.KeyCode == Enum.KeyCode.G and not cd.G then
+		cd.G = true
+		addShake(1.1)
+		pulseFOV(82, 1.5)
+		local vortexCenter = rootPart.Position + rootPart.CFrame.LookVector * 20 + Vector3.new(0, 5, 0)
+
+		local singFolder = Instance.new("Folder")
+		singFolder.Name = "SingularityVortex"
+		singFolder.Parent = fxFolder
+
+		local blackHole = Instance.new("Part")
+		blackHole.Shape = Enum.PartType.Ball
+		blackHole.Size = Vector3.new(6.5, 6.5, 6.5)
+		blackHole.Position = vortexCenter
+		blackHole.Anchored = true
+		blackHole.CanCollide = false
+		blackHole.Material = Enum.Material.Neon
+		blackHole.Color = Color3.fromRGB(10, 0, 25)
+		blackHole.Parent = singFolder
+
+		local rim = Instance.new("Part")
+		rim.Shape = Enum.PartType.Ball
+		rim.Size = Vector3.new(7.4, 7.4, 7.4)
+		rim.Position = vortexCenter
+		rim.Anchored = true
+		rim.CanCollide = false
+		rim.Material = Enum.Material.Neon
+		rim.Color = Color3.fromHSV(hue, 1, 1)
+		rim.Transparency = 0.55
+		rim.Parent = singFolder
+
+		local rings = {}
+		for rIdx = 1, 3 do
+			local ring = Instance.new("Part")
+			ring.Shape = Enum.PartType.Cylinder
+			local rSize = 20 + rIdx * 7
+			ring.Size = Vector3.new(0.25, rSize, rSize)
+			ring.CFrame = CFrame.new(vortexCenter) * CFrame.Angles(rIdx * 0.45, 0, math.rad(90))
+			ring.Anchored = true
+			ring.CanCollide = false
+			ring.Material = Enum.Material.Neon
+			ring.Color = Color3.fromHSV((hue + rIdx * 0.25) % 1, 0.95, 1)
+			ring.Transparency = 0.35
+			ring.Parent = singFolder
+			table.insert(rings, {part = ring, tilt = rIdx * 0.45, speed = (rIdx % 2 == 0 and -1 or 1) * (0.28 + rIdx * 0.08)})
+		end
+
+		local vortexShards = {}
+		for sIdx = 1, 16 do
+			local shard = Instance.new("Part")
+			shard.Size = Vector3.new(0.9, 0.9, 2.2)
+			shard.Anchored = true
+			shard.CanCollide = false
+			shard.Material = Enum.Material.Neon
+			shard.Color = Color3.fromHSV((hue + sIdx / 16) % 1, 0.95, 1)
+			shard.Parent = singFolder
+			table.insert(vortexShards, shard)
+		end
+
+		local loopSound = playSFX("vortexLoop", 0.7, 0.85, 0.25, 0.2, blackHole)
+
+		task.spawn(function()
+			for step = 1, 48 do
+				local h = (hue + step * 0.025) % 1
+				local pulseScale = 1 + math.sin(step * 0.5) * 0.14
+				blackHole.Size = Vector3.new(6.5, 6.5, 6.5) * pulseScale
+				rim.Size = Vector3.new(7.5, 7.5, 7.5) * pulseScale
+				rim.Color = Color3.fromHSV(h, 1, 1)
+				addShake(0.45)
+
+				for _, rData in ipairs(rings) do
+					rData.part.Color = Color3.fromHSV((h + rData.tilt) % 1, 0.95, 1)
+					rData.part.CFrame = CFrame.new(vortexCenter)
+						* CFrame.Angles(math.sin(step * 0.15 + rData.tilt) * 0.5, step * rData.speed, math.rad(90) + rData.tilt)
+				end
+
+				local spiralRadius = 15 - (step / 48) * 6
+				for idx, shard in ipairs(vortexShards) do
+					local ang = (step * 0.35) + ((idx - 1) / #vortexShards) * math.pi * 2
+					local yWave = math.cos(ang * 2 + step * 0.3) * 4.5
+					local sPos = vortexCenter + Vector3.new(math.cos(ang) * spiralRadius, yWave, math.sin(ang) * spiralRadius)
+					shard.CFrame = CFrame.lookAt(sPos, vortexCenter) * CFrame.Angles(0, 0, step * 0.4)
+					shard.Color = Color3.fromHSV((h + idx / #vortexShards) % 1, 0.95, 1)
+				end
+
+				if step % 3 == 0 then
+					local edgeOff = Vector3.new(math.random(-22, 22), math.random(-16, 16), math.random(-22, 22))
+					spawnLightningBolt(vortexCenter + edgeOff, vortexCenter, h, 0.35)
+				end
+
+				for _, obj in ipairs(workspace:GetDescendants()) do
+					if obj:IsA("BasePart") and not obj.Anchored and not obj:IsDescendantOf(character) and not obj:IsDescendantOf(fxFolder) then
+						local offset = vortexCenter - obj.Position
+						local dist = offset.Magnitude
+						if dist > 0.5 and dist <= 45 then
+							obj.CanCollide = false
+							local tangent = offset.Unit:Cross(Vector3.new(0, 1, 0))
+							obj.AssemblyLinearVelocity = (offset.Unit * 48) + (tangent * 38) + Vector3.new(0, 4, 0)
+						end
+					end
+				end
+
+				task.wait(0.035)
+			end
+
+			if loopSound and loopSound.Parent then
+				loopSound:Stop()
+				loopSound:Destroy()
+			end
+
+			addShake(2.2)
+			pulseFOV(104, 0.85)
+			playSFX("vortexBoom", 0.65, 1, 0.3, 0.5)
+			spawnSphereBurst(vortexCenter, 54, (hue + 0.5) % 1, 0.65)
+			spawnSphereBurst(vortexCenter, 30, hue, 0.45)
+			spawnShockwave(vortexCenter, 72, hue, 0.75, 0.65)
+			spawnShockwave(vortexCenter, 48, (hue + 0.35) % 1, 0.55, 0.45)
+
+			for burst = 1, 12 do
+				local a = (burst / 12) * math.pi * 2
+				spawnLightningBolt(vortexCenter, vortexCenter + Vector3.new(math.cos(a) * 32, math.random(-10, 18), math.sin(a) * 32), (hue + burst * 0.08) % 1, 0.38)
+			end
+
+			for _, obj in ipairs(workspace:GetDescendants()) do
+				if obj:IsA("BasePart") and not obj.Anchored and not obj:IsDescendantOf(character) and not obj:IsDescendantOf(fxFolder) then
+					local outVec = obj.Position - vortexCenter
+					if outVec.Magnitude <= 45 and outVec.Magnitude > 0.1 then
+						obj.AssemblyLinearVelocity = (outVec.Unit * 95) + Vector3.new(0, 45, 0)
+					end
+				end
+			end
+
+			singFolder:Destroy()
+			cd.G = false
+		end)
+
+	-- [C] ASTRAL PRISM BLINK
+	elseif input.KeyCode == Enum.KeyCode.C and not cd.C then
+		cd.C = true
+		addShake(0.95)
+		pulseFOV(90, 0.45)
+		playSFX("blink", 1.45, 0.9, 0.14)
+
+		local oldPos = rootPart.Position
+		local dir = rootPart.CFrame.LookVector
+		local targetPos = oldPos + dir * 28 + Vector3.new(0, 2, 0)
+
+		spawnSphereBurst(oldPos, 18, hue, 0.4)
+		spawnShockwave(oldPos - Vector3.new(0, 2, 0), 24, hue, 0.4)
+		spawnAfterimage(hue)
+
+		rootPart.CFrame = CFrame.new(targetPos, targetPos + dir)
+
+		local newPos = rootPart.Position
+		spawnLightningBolt(oldPos, newPos, (hue + 0.25) % 1, 0.42)
+		spawnSphereBurst(newPos, 22, (hue + 0.4) % 1, 0.45)
+		spawnShockwave(newPos - Vector3.new(0, 2, 0), 30, (hue + 0.6) % 1, 0.5)
+		spawnAfterimage((hue + 0.5) % 1)
+
+		task.wait(0.35)
+		cd.C = false
+
+	-- [V] HYPERNOVA PULSE WAVE
+	elseif input.KeyCode == Enum.KeyCode.V and not cd.V then
+		cd.V = true
+		addShake(1.2)
+		pulseFOV(88, 0.7)
+		playSFX("pulse", 0.95, 0.9, 0.22)
+		local centerPos = rootPart.Position
+
+		task.spawn(function()
+			for waveIdx = 1, 4 do
+				local h = (hue + waveIdx * 0.15) % 1
+				spawnShockwave(centerPos - Vector3.new(0, 2.2, 0), 22 + waveIdx * 16, h, 0.55, 0.35)
+				for i = 1, 8 do
+					local ang = (i / 8) * math.pi * 2 + waveIdx * 0.3
+					local rad = 8 + waveIdx * 6
+					local p = centerPos + Vector3.new(math.cos(ang) * rad, 0, math.sin(ang) * rad)
+					spawnLightningBolt(p - Vector3.new(0, 3, 0), p + Vector3.new(0, 14, 0), h, 0.25)
+				end
+				task.wait(0.11)
+			end
+		end)
+
+		task.wait(0.55)
+		cd.V = false
+
+	-- [X] CELESTIAL STARFALL BARRAGE
+	elseif input.KeyCode == Enum.KeyCode.X and not cd.X then
+		cd.X = true
+		addShake(1.3)
+		pulseFOV(90, 0.85)
+		playSFX("laser", 1.35, 0.85, 0.2)
+		local focusCenter = rootPart.Position + rootPart.CFrame.LookVector * 16
+
+		task.spawn(function()
+			for wave = 1, 14 do
+				if not rootPart or not rootPart.Parent then break end
+				local h = (hue + wave * 0.07) % 1
+				local offset = Vector3.new(math.random(-24, 24), 0, math.random(-24, 24))
+				local targetSpot = focusCenter + offset - Vector3.new(0, 2.5, 0)
+				local skyStart = targetSpot + Vector3.new(math.random(-12, 12), 55, math.random(-12, 12))
+
+				local star = Instance.new("Part")
+				star.Size = Vector3.new(1.2, 1.2, 5.5)
+				star.CFrame = CFrame.lookAt(skyStart, targetSpot)
+				star.Anchored = true
+				star.CanCollide = false
+				star.Material = Enum.Material.Neon
+				star.Color = Color3.fromHSV(h, 0.95, 1)
+				star.Parent = fxFolder
+
+				local moveT = TweenService:Create(star, TweenInfo.new(0.24, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {CFrame = CFrame.new(targetSpot)})
+				moveT:Play()
+				moveT.Completed:Connect(function()
+					star:Destroy()
+					spawnShockwave(targetSpot, 18, h, 0.4, 0.3)
+					spawnSphereBurst(targetSpot, 10, (h + 0.3) % 1, 0.35)
+					playSFX("step", 0.75 + math.random() * 0.4, 0.45)
+				end)
+				task.wait(0.06)
+			end
+		end)
+
+		task.wait(0.65)
+		cd.X = false
+
+	-- [Z] CHRONO TIME-DILATION HALO
+	elseif input.KeyCode == Enum.KeyCode.Z and not cd.Z then
+		cd.Z = true
+		addShake(1.1)
+		pulseFOV(62, 1.4)
+		playSFX("vortexLoop", 0.5, 0.8, 0.35, 0.25)
+		local chronoPos = rootPart.Position
+
+		local dome = Instance.new("Part")
+		dome.Shape = Enum.PartType.Ball
+		dome.Size = Vector3.new(4, 4, 4)
+		dome.Position = chronoPos
+		dome.Anchored = true
+		dome.CanCollide = false
+		dome.Material = Enum.Material.Neon
+		dome.Color = Color3.fromHSV((hue + 0.55) % 1, 0.9, 1)
+		dome.Transparency = 0.65
+		dome.Parent = fxFolder
+
+		spawnShockwave(chronoPos - Vector3.new(0, 2, 0), 48, hue, 0.75, 0.4)
+
+		local expandT = TweenService:Create(dome, TweenInfo.new(0.45, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {Size = Vector3.new(44, 44, 44)})
+		expandT:Play()
+
+		task.delay(1.8, function()
+			if dome and dome.Parent then
+				spawnShockwave(chronoPos - Vector3.new(0, 2, 0), 56, (hue + 0.4) % 1, 0.65, 0.45)
+				playSFX("blink", 0.7, 0.85, 0.2)
+				local shrinkT = TweenService:Create(dome, TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {Size = Vector3.new(0.5, 0.5, 0.5), Transparency = 1})
+				shrinkT:Play()
+				shrinkT.Completed:Connect(function() dome:Destroy() end)
+			end
+		end)
+
+		task.wait(0.7)
+		cd.Z = false
+
+	-- [B] QUANTUM PRISM CAGE
+	elseif input.KeyCode == Enum.KeyCode.B and not cd.B then
+		cd.B = true
+		addShake(1.25)
+		pulseFOV(86, 0.8)
+		playSFX("pulse", 1.2, 0.9, 0.2)
+		local cagePos = rootPart.Position
+
+		local cageFolder = Instance.new("Folder")
+		cageFolder.Name = "PrismCage"
+		cageFolder.Parent = fxFolder
+
+		for i = 1, 8 do
+			local ang = (i / 8) * math.pi * 2
+			local p = cagePos + Vector3.new(math.cos(ang) * 12, 5, math.sin(ang) * 12)
+			local bar = Instance.new("Part")
+			bar.Size = Vector3.new(0.6, 14, 0.6)
+			bar.CFrame = CFrame.new(p)
+			bar.Anchored = true
+			bar.CanCollide = false
+			bar.Material = Enum.Material.Neon
+			bar.Color = Color3.fromHSV((hue + i / 8) % 1, 0.95, 1)
+			bar.Transparency = 0.2
+			bar.Parent = cageFolder
+
+			spawnLightningBolt(cagePos + Vector3.new(0, 12, 0), p + Vector3.new(0, 7, 0), (hue + i / 8) % 1, 0.25)
+		end
+
+		spawnShockwave(cagePos - Vector3.new(0, 2.2, 0), 28, hue, 0.6, 0.4)
+		task.delay(2.0, function()
+			if cageFolder and cageFolder.Parent then
+				spawnSphereBurst(cagePos, 28, (hue + 0.5) % 1, 0.45)
+				cageFolder:Destroy()
+			end
+		end)
+
+		task.wait(0.65)
+		cd.B = false
+
+	-- [H] GODSPEED OVERDRIVE SURGE
+	elseif input.KeyCode == Enum.KeyCode.H and not cd.H then
+		cd.H = true
+		addShake(1.6)
+		pulseFOV(106, 1.2)
+		playSFX("nova", 1.3, 1, 0.22, 0.35)
+		speedMultiplier = 2.4
+
+		local oldWalk = humanoid.WalkSpeed
+		local oldJump = humanoid.JumpPower
+		pcall(function()
+			humanoid.WalkSpeed = oldWalk * 2.2
+			humanoid.JumpPower = oldJump * 1.45
+		end)
+
+		spawnSphereBurst(rootPart.Position, 34, hue, 0.6)
+		spawnShockwave(rootPart.Position - Vector3.new(0, 2.2, 0), 48, (hue + 0.3) % 1, 0.65)
+
+		task.spawn(function()
+			for burst = 1, 18 do
+				if not rootPart or not rootPart.Parent then break end
+				local h = (hue + burst * 0.06) % 1
+				spawnAfterimage(h)
+				if burst % 3 == 0 then
+					spawnShockwave(rootPart.Position - Vector3.new(0, 2.2, 0), 24, h, 0.35)
+				end
+				task.wait(0.14)
+			end
+			pcall(function()
+				if humanoid and humanoid.Parent then
+					humanoid.WalkSpeed = oldWalk
+					humanoid.JumpPower = oldJump
+				end
+			end)
+			speedMultiplier = 1
+			cd.H = false
+		end)
+	end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+	if input.KeyCode == Enum.KeyCode.F then
+		isSkyWalking = false
+	end
+end)
+
+-- ==========================================
+-- 7. RENDER LOOP (5 ORBITAL LAYERS + CAMERA)
+-- ==========================================
+local t = 0
+local conn
+conn = RunService.RenderStepped:Connect(function(dt)
+	if not character or not character.Parent or not rootPart or not rootPart.Parent or humanoid.Health <= 0 then
+		conn:Disconnect()
+		fxFolder:Destroy()
+		gui:Destroy()
+		sfxFolder:Destroy()
+		if coreAtt.Parent then coreAtt:Destroy() end
+		if topAtt.Parent then topAtt:Destroy() end
+		if botAtt.Parent then botAtt:Destroy() end
+		if bodyTrail.Parent then bodyTrail:Destroy() end
+		if auraLight.Parent then auraLight:Destroy() end
+		return
+	end
+
+	t += dt * speedMultiplier
+	local center = rootPart.Position
+	local baseHue = (t * 0.28) % 1
+	local mainCol = Color3.fromHSV(baseHue, 0.95, 1)
+	local secCol = Color3.fromHSV((baseHue + 0.45) % 1, 0.95, 1)
+
+	stroke.Color = mainCol
+	title.TextColor3 = mainCol
+	highlight.OutlineColor = mainCol
+	highlight.FillColor = secCol
+	bodyTrail.Color = ColorSequence.new(mainCol, secCol)
+	auraLight.Color = mainCol
+	auraLight.Brightness = 3.5 + math.sin(t * 7) * 1.5
+
+	local ringSize = 13 + math.sin(t * 6) * 2.5
+	groundRing.Size = Vector3.new(0.12, ringSize, ringSize)
+	groundRing.CFrame = CFrame.new(center - Vector3.new(0, 2.9, 0)) * CFrame.Angles(0, 0, math.rad(90))
+	groundRing.Color = mainCol
+
+	local outerRingSize = 20 + math.cos(t * 4) * 3
+	outerGroundRing.Size = Vector3.new(0.1, outerRingSize, outerRingSize)
+	outerGroundRing.CFrame = CFrame.new(center - Vector3.new(0, 3.0, 0)) * CFrame.Angles(0, 0, math.rad(90))
+	outerGroundRing.Color = secCol
+
+	for i, item in ipairs(innerOrbs) do
+		local theta = (t * 3.2) + ((i - 1) / #innerOrbs) * math.pi * 2
+		local pos = center + Vector3.new(math.cos(theta) * 5.2, math.sin(theta * 2 + t * 3) * 1.2, math.sin(theta) * 5.2)
+		local col = Color3.fromHSV((baseHue + i / #innerOrbs) % 1, 0.95, 1)
+		item.part.CFrame = CFrame.new(pos) * CFrame.Angles(theta, theta * 2, t)
+		item.part.Color = col
+		item.sparks.Color = ColorSequence.new(col)
+		if item.beam then
+			item.beam.Color = ColorSequence.new(mainCol, col)
+		end
+	end
+
+	for i, item in ipairs(midOrbs) do
+		local theta = -(t * 2.3) + ((i - 1) / #midOrbs) * math.pi * 2
+		local x = math.cos(theta) * 8.5
+		local z = math.sin(theta) * 8.5
+		local y = math.sin(theta) * 3.8
+		local pos = center + Vector3.new(x, y, z)
+		local col = Color3.fromHSV((baseHue + 0.35 + i / #midOrbs) % 1, 0.95, 1)
+		item.part.CFrame = CFrame.new(pos) * CFrame.Angles(-theta, t * 3, theta)
+		item.part.Color = col
+		item.sparks.Color = ColorSequence.new(col)
+	end
+
+	for i, item in ipairs(outerCrown) do
+		local theta = (t * 1.8) + ((i - 1) / #outerCrown) * math.pi * 2
+		local pos = center + Vector3.new(math.cos(theta) * 4.5, 5.4 + math.sin(t * 4 + i) * 0.55, math.sin(theta) * 4.5)
+		local col = Color3.fromHSV((baseHue + 0.7 + i / #outerCrown) % 1, 0.95, 1)
+		item.part.CFrame = CFrame.new(pos) * CFrame.Angles(0, -theta, math.rad(15))
+		item.part.Color = col
+		item.sparks.Color = ColorSequence.new(col)
+	end
+
+	for i, item in ipairs(helixNodes) do
+		local strand = (i % 2 == 0) and 0 or math.pi
+		local frac = (i - 1) / #helixNodes
+		local angle = t * 3.6 + frac * math.pi * 4 + strand
+		local yOff = -2.2 + ((frac + t * 0.35) % 1) * 6.5
+		local rad = 3.3 + math.sin(frac * math.pi) * 1.6
+		local pos = center + Vector3.new(math.cos(angle) * rad, yOff, math.sin(angle) * rad)
+		local col = Color3.fromHSV((baseHue + frac) % 1, 0.95, 1)
+		item.part.CFrame = CFrame.new(pos) * CFrame.Angles(angle, t * 4, 0)
+		item.part.Color = col
+		item.sparks.Color = ColorSequence.new(col)
+	end
+
+	for i, item in ipairs(outerPrismRing) do
+		local theta = (t * 1.4) + ((i - 1) / #outerPrismRing) * math.pi * 2
+		local pos = center + Vector3.new(math.cos(theta) * 11.5, math.cos(t * 2 + i) * 2.2, math.sin(theta) * 11.5)
+		local col = Color3.fromHSV((baseHue + 0.2 + i / #outerPrismRing) % 1, 0.95, 1)
+		item.part.CFrame = CFrame.lookAt(pos, center) * CFrame.Angles(0, 0, t * 2)
+		item.part.Color = col
+		item.sparks.Color = ColorSequence.new(col)
+	end
+
+	if math.random() < 0.22 then
+		local r1 = center + Vector3.new(math.random(-8, 8), math.random(-2, 6), math.random(-8, 8))
+		local r2 = center + Vector3.new(math.random(-9, 9), math.random(-2, 7), math.random(-9, 9))
+		spawnLightningBolt(r1, r2, baseHue, 0.26)
+	end
+
+	if shakeIntensity > 0.01 and camera then
+		camera.CFrame = camera.CFrame * CFrame.new(
+			(math.random() - 0.5) * shakeIntensity,
+			(math.random() - 0.5) * shakeIntensity,
+			0
+		)
+		shakeIntensity *= 0.86
+	end
+end)
